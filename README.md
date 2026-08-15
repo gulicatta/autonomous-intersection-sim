@@ -36,4 +36,61 @@ The project includes several ready-to-use scripts to test edge cases and specifi
 * Required libraries: `matplotlib`, `numpy`
 
 ```bash
-pip install matplotlib numpy
+pip install -r requirements.txt
+```
+
+### Running a scenario
+
+```bash
+python3 run_deadlock.py
+```
+
+Every `run_*.py` script exposes a `build()` function returning the vehicles and a
+`NAME` constant, so a scenario can also be driven from your own code:
+
+```python
+from main import run_simulation
+import run_deadlock
+
+summary = run_simulation(run_deadlock.build(), run_deadlock.NAME)
+# {'steps': 260, 'completed': True, 'remaining': 0, 'collisions': 0}
+```
+
+`run_random.py` accepts a vehicle count and a seed for reproducible traffic:
+
+```bash
+python3 run_random.py --vehicles 4 --seed 7
+```
+
+### Regression check
+
+`check_scenarios.py` replays every scenario headlessly (`render=False`) and
+verifies the two guarantees of the algorithm: no vehicle bodies ever overlap and
+every vehicle clears the intersection.
+
+```bash
+python3 check_scenarios.py
+```
+
+## Project structure
+
+| File | Role |
+| --- | --- |
+| `config.py` | All tunable parameters (physics, geometry, safety thresholds) |
+| `geometry.py` | Route construction, arc-length resampling, polygon overlap test |
+| `vehicle.py` | Kinematic bicycle model, pure-pursuit control, predictive collision check |
+| `intersection_manager.py` | Right-of-way rules, path-crossing detection, stop-line distances |
+| `main.py` | Simulation loop, car following, deadlock breaker, rendering |
+| `scenarios.py` | Helpers to spawn and place vehicles |
+| `visualization.py` | Static drawing of the intersection |
+| `check_scenarios.py` | Headless regression run of all the scenarios |
+
+## Implementation notes
+
+* **Uniform waypoints.** Routes are built by joining straight segments and cubic
+  Beziers and are then resampled at a constant `STEP_SIZE` spacing. The control
+  and prediction code converts waypoint indices into metres, so a uniform
+  spacing is what keeps that conversion exact.
+* **Simultaneous update.** Every decision taken during a step reads an immutable
+  snapshot of the vehicles captured before any of them moves, so the outcome
+  does not depend on the order of the vehicle list.

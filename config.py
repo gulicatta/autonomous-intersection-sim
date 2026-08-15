@@ -12,8 +12,10 @@ ROAD_LIMIT = 50.0
 ROAD_EXT = 70.0
 LANE_IN = 4.0
 LANE_OUT = 16.0
-BEZIER_PTS = 25
-STEP_SIZE = 1.0
+# samples used to trace a curve; the route is then resampled at STEP_SIZE, so a
+# generous value only buys curve fidelity, not extra waypoints
+BEZIER_PTS = 60
+STEP_SIZE = 1.0  # spacing between waypoints, in metres (see geometry.resample_polyline)
 
 # visualization
 VIS_ROAD_WIDTH = 16.0
@@ -39,8 +41,16 @@ LOOKAHEAD_FACTOR = 0.7
 PRE_CURVE_DIST_MIN = 8.0
 PRE_CURVE_DIST_MAX = 20.0
 PRE_CURVE_SPEED = 6.5
-SCAN_STEPS_VEHICLE = 15
-SCAN_STEPS_TOWER = 35
+# sweep horizons, in waypoints ahead of the vehicle's current position
+SCAN_STEPS_VEHICLE = 22
+SCAN_STEPS_TOWER = 42
+IDX_SEARCH_WINDOW = 5  # waypoints scanned forward when re-locating the vehicle
+
+# prediction of the other vehicles' future position
+MIN_PREDICTION_SPEED = 3.0  # floor on our own speed, avoids dividing by ~0
+MAX_PREDICTION_TIME = 4.0  # we do not trust the prediction beyond this horizon
+STOPPED_SPEED = 0.5  # below this a vehicle is predicted to stay where it is
+RESIDUAL_SPEED = 0.05  # below this the speed is snapped to zero
 
 # safety and collision
 COLLISION_RADIUS = 3.5

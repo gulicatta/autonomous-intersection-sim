@@ -1,33 +1,37 @@
+import argparse
 import random
-import math
-import config as cfg
-from vehicle import Vehicle
+
 from main import run_simulation
+from scenarios import spawn
+
+DIRECTIONS = ['N', 'S', 'E', 'W']
+COLORS = ['cyan', 'magenta', 'yellow', 'white']
+
+NAME = "Scenario: Random Traffic"
 
 
 def generate_random_scenario(num_vehicles=3):
-    num_vehicles = min(num_vehicles, 4)
-    all_origins = ['N', 'S', 'E', 'W']
-    random.shuffle(all_origins)
-    origins = all_origins[:num_vehicles]
-    destinations = ['N', 'S', 'E', 'W']
-    colors = ['cyan', 'magenta', 'yellow', 'white']
+    # one vehicle per approach at most, so the origins are drawn without replacement
+    num_vehicles = max(1, min(num_vehicles, len(DIRECTIONS)))
+    origins = random.sample(DIRECTIONS, num_vehicles)
 
-    vehicles = []
-    for i in range(num_vehicles):
-        orig = origins[i]
-        dest = random.choice([d for d in destinations if d != orig])
-        v = Vehicle(i+1, orig, dest, colors[i])
+    return [spawn(i + 1, origin, random.choice([d for d in DIRECTIONS if d != origin]), COLORS[i])
+            for i, origin in enumerate(origins)]
 
-        offset = cfg.START_OFFSET
-        v.x -= math.cos(v.yaw) * offset
-        v.y -= math.sin(v.yaw) * offset
-        v.history = [(v.x, v.y)]
-        vehicles.append(v)
 
-    return vehicles
+build = generate_random_scenario  # same entry point as the other scenarios
 
 
 if __name__ == "__main__":
-    veicoli = generate_random_scenario(3)
-    run_simulation(veicoli, "Scenario: Random Traffic")
+    parser = argparse.ArgumentParser(description="Random traffic scenario")
+    parser.add_argument("-n", "--vehicles", type=int, default=3,
+                        help="number of vehicles, 1 to 4 (default: 3)")
+    parser.add_argument("-s", "--seed", type=int, default=None,
+                        help="random seed, for a reproducible scenario")
+    args = parser.parse_args()
+
+    if args.seed is not None:
+        random.seed(args.seed)
+
+    run_simulation(generate_random_scenario(args.vehicles),
+                   "Scenario: Random Traffic")

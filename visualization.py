@@ -5,6 +5,9 @@ import config as cfg
 def draw_intersection(ax):
     # background
     ax.set_facecolor('#2e8b57')
+    # without this the scene is stretched as soon as the window is resized, and
+    # the vehicle rectangles no longer match their real footprint
+    ax.set_aspect('equal', adjustable='box')
     road_width = cfg.VIS_ROAD_WIDTH
     hw = road_width / 2
 

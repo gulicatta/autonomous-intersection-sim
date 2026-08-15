@@ -1,7 +1,26 @@
 import math
 import random
+from typing import NamedTuple, Sequence, Tuple
+
 import config as cfg
 from geometry import ROUTES
+
+
+class VehicleState(NamedTuple):
+    """Immutable snapshot of a vehicle at the beginning of a simulation step.
+
+    Vehicles are updated one after another, so reading the live objects would
+    let a vehicle react to positions its neighbours only reach later in the
+    same step (making the result depend on the order of the list). Every
+    decision is therefore taken against snapshots taken before any vehicle moves.
+    """
+    id: int
+    x: float
+    y: float
+    yaw: float
+    current_v: float
+    current_idx: int
+    waypoints: Sequence[Tuple[float, float]]
 
 
 class Vehicle:
@@ -9,8 +28,8 @@ class Vehicle:
         self.id = id
         self.origin = origin
         self.destination = destination
-        self.waypoints, self.is_left_turn, self.maneuver = ROUTES[(
-            origin, destination)]
+        self.waypoints, self.maneuver = ROUTES[(origin, destination)]
+        self.is_left_turn = self.maneuver == 'left'
         self.x, self.y = self.waypoints[0]  # initial position
 
         # we assign different velocities with uniform probabilities
@@ -33,81 +52,110 @@ class Vehicle:
 
         self.history = [(self.x, self.y)]  # history for the trajectory
 
-    def check_future_collision(self, all_vehicles):
-        look_ahead_steps = cfg.SCAN_STEPS_VEHICLE
-        scan_limit = min(self.wp_idx + look_ahead_steps, len(self.waypoints))
-        step_size = cfg.STEP_SIZE
+    # ------------------------------------------------------------------
+    # scenario setup helpers
+    # ------------------------------------------------------------------
+    def set_speed(self, speed):
+        """Pin cruise and current speed (scenarios use it to remove randomness)."""
+        self.original_target_v = self.target_v = self.current_v = speed
+        return self
 
-        for i in range(self.wp_idx, scan_limit):
+    def place_at_waypoint(self, idx):
+        """Teleport the vehicle onto its own path at waypoint `idx`.
+
+        Keeps yaw, wp_idx, current_idx and history consistent with the new
+        position: a stale current_idx would make *other* vehicles predict this
+        one metres away from where it actually is.
+        """
+        idx = max(0, min(idx, len(self.waypoints) - 1))
+        self.x, self.y = self.waypoints[idx]
+        nxt = min(idx + 1, len(self.waypoints) - 1)
+        if nxt != idx:
+            self.yaw = math.atan2(self.waypoints[nxt][1] - self.y,
+                                  self.waypoints[nxt][0] - self.x)
+        self.current_idx = idx
+        self.wp_idx = min(idx + 1, len(self.waypoints) - 1)
+        self.history = [(self.x, self.y)]
+        return self
+
+    def offset_backwards(self, distance):
+        """Push the vehicle `distance` metres back along its heading.
+
+        Used by the scenarios to stagger the arrivals at the intersection.
+        """
+        self.x -= math.cos(self.yaw) * distance
+        self.y -= math.sin(self.yaw) * distance
+        self.current_idx = 0
+        self.wp_idx = 1
+        self.history = [(self.x, self.y)]
+        return self
+
+    # ------------------------------------------------------------------
+    # simulation
+    # ------------------------------------------------------------------
+    def snapshot(self):
+        return VehicleState(self.id, self.x, self.y, self.yaw,
+                            self.current_v, self.current_idx, self.waypoints)
+
+    def check_future_collision(self, states):
+        """Sweep our own path ahead and look for a vehicle that will be there.
+
+        Waypoints are uniformly spaced by cfg.STEP_SIZE (see
+        geometry.resample_polyline), so an index difference converts to metres
+        by multiplying by STEP_SIZE. The sweep starts at current_idx, i.e. the
+        vehicle's actual position along the path, so the metres we travel and
+        the metres the others travel are measured from the same instant.
+        """
+        step_size = cfg.STEP_SIZE
+        scan_limit = min(self.current_idx + cfg.SCAN_STEPS_VEHICLE,
+                         len(self.waypoints))
+        # speed we assume for ourselves while covering the swept path
+        v_eff = max(cfg.MIN_PREDICTION_SPEED, self.original_target_v)
+
+        for i in range(self.current_idx, scan_limit):
             px, py = self.waypoints[i]
 
-            v_eff = max(3.0, self.original_target_v)
-            dist_to_future_wp = (i - self.wp_idx) * step_size
+            dist_to_future_wp = (i - self.current_idx) * step_size
             # we check for a series of time istants if there is a collision
-            time_to_reach = min(dist_to_future_wp / v_eff, 4.0)
+            time_to_reach = min(dist_to_future_wp / v_eff, cfg.MAX_PREDICTION_TIME)
 
-            for other in all_vehicles:
+            for other in states:
                 if other.id == self.id:
                     continue
 
                 # if the auto is still:
-                if other.current_v < 0.5:
+                if other.current_v < cfg.STOPPED_SPEED:
                     other_px, other_py = other.x, other.y
 
                 # if auto is moving:
                 else:
-                    actual_idx = other.current_idx
-
                     other_dist_travelled = other.current_v * time_to_reach
                     other_steps_forward = int(other_dist_travelled / step_size)
                     other_future_idx = min(
                         # we limit the index to the last waypoint to avoid out of range
-                        actual_idx + other_steps_forward, len(other.waypoints) - 1)
+                        other.current_idx + other_steps_forward, len(other.waypoints) - 1)
                     other_px, other_py = other.waypoints[other_future_idx]
 
-                dist = math.hypot(px - other_px, py - other_py)
+                if math.hypot(px - other_px, py - other_py) < cfg.COLLISION_RADIUS:
+                    return True, other
 
-                if dist < cfg.COLLISION_RADIUS:
-                    # vector position of the other car wrt the future waypoint
-                    dx, dy = other_px - px, other_py - py
+        return False, None
 
-                    future_yaw = self.yaw  # for the first point we use the current yaw
-                    if i > 0:
-                        future_yaw = math.atan2(self.waypoints[i][1] - self.waypoints[i-1][1],
-                                                self.waypoints[i][0] - self.waypoints[i-1][0])
+    def update(self, dt, states):
+        is_emergency, other = self.check_future_collision(states)
 
-                    rel_angle = math.atan2(dy, dx) - \
-                        future_yaw  # from 0 to 2pi
-                    rel_angle = (rel_angle + math.pi) % (2 *
-                                                         math.pi) - math.pi  # from -pi to pi
-                    from_right = 0 < rel_angle < (math.pi / 1.8)
-
-                    # risk of collision, if the other is on the right, the other vehicle object
-                    return True, from_right, other
-
-        return False, False, None
-
-    def update(self, dt, all_vehicles):
-        is_emergency, _, other_vehicle = self.check_future_collision(
-            all_vehicles)
-
-        if is_emergency and other_vehicle is not None:
+        if is_emergency:
             # relative angle between the two vehicles
             heading_diff = abs(
-                (other_vehicle.yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi)
+                (other.yaw - self.yaw + math.pi) % (2 * math.pi) - math.pi)
 
             # if the angle is less than 45 the direction is similar
             if heading_diff < (math.pi / 4):
                 # car following scenario
-                self.target_v = min(self.target_v, other_vehicle.current_v)
+                self.target_v = min(self.target_v, other.current_v)
             else:
-                # car from right
+                # crossing traffic: stop and let it clear
                 self.target_v = 0.0
-
-        if self.wp_idx >= len(self.waypoints):
-            # deceleration after reaching the last waypoint
-            self.current_v = max(0, self.current_v - self.max_brake * dt)
-            return
 
         # deceleration before turning
         if self.maneuver != 'straight' and not self.is_yielding:
@@ -123,8 +171,9 @@ class Vehicle:
             self.current_v = max(
                 self.target_v, self.current_v - self.max_brake * dt)
 
-        if self.current_v <= 0.05:
+        if self.current_v <= cfg.RESIDUAL_SPEED:
             self.current_v = 0.0
+            self.history.append((self.x, self.y))
             return
 
         lookahead = max(cfg.LOOKAHEAD_MIN, self.current_v *
@@ -158,7 +207,13 @@ class Vehicle:
         self.yaw += (self.current_v / self.wheelbase) * \
             math.tan(delta) * dt  # w = v/r, r = L/tan(delta)
 
-        search_limit = min(self.current_idx + 5, len(self.waypoints))
+        self._advance_current_idx()
+        self.history.append((self.x, self.y))
+
+    def _advance_current_idx(self):
+        """Track the waypoint closest to the vehicle, searching forward only."""
+        search_limit = min(self.current_idx + cfg.IDX_SEARCH_WINDOW,
+                           len(self.waypoints))
         min_dist = float('inf')
         for i in range(self.current_idx, search_limit):
             dist = math.hypot(
@@ -166,8 +221,6 @@ class Vehicle:
             if dist < min_dist:
                 min_dist = dist
                 self.current_idx = i  # assign the closest waypoint index to the current position
-
-        self.history.append((self.x, self.y))
 
     def get_polygon(self):
         cos_y, sin_y = math.cos(self.yaw), math.sin(self.yaw)
